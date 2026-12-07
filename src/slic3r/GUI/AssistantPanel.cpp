@@ -303,10 +303,10 @@ void AssistantPanel::handle(const json &payload)
                     m_config_options = reply.value("configOptions", json::array());
                     if (reply.contains("_meta"))
                         m_agent = reply["_meta"].value("pi", json::object());
-                    send({{"command", "session"}, {"agent", m_agent}, {"configOptions", m_config_options}, {"history", history()}});
+                    send({{"command", "session"}, {"agent", m_agent}, {"configOptions", m_config_options}});
                 });
     } else if (command == "history") {
-        send({{"command", "history"}, {"sessions", history()}});
+        fetch_history();
     } else if (command == "load") {
         // The conversation a project had: the page is shown it again as the adapter replays it.
         send({{"command", "clear"}});
@@ -406,7 +406,7 @@ void AssistantPanel::start_session(bool resume)
                 m_config_options = reply.value("configOptions", json::array());
                 m_agent          = reply.contains("_meta") ? reply["_meta"].value("pi", json::object()) : json::object();
                 remember_session(m_session_id);
-                send({{"command", "session"}, {"agent", m_agent}, {"configOptions", m_config_options}, {"history", history()}, {"undo", nullptr}});
+                send({{"command", "session"}, {"agent", m_agent}, {"configOptions", m_config_options}, {"undo", nullptr}});
                 set_status("ready");
             });
 }
@@ -534,7 +534,32 @@ std::map<std::string, std::string> AssistantPanel::adapter_env() const
     return env;
 }
 
-json AssistantPanel::history() const
+void AssistantPanel::fetch_history()
+{
+    request("history", {{"cwd", workdir()}, {"limit", 50}},
+            [this, alive = m_alive](const json &reply) {
+                if (!alive->load())
+                    return;
+                json sessions = json::array();
+                if (reply.contains("sessions") && reply["sessions"].is_array()) {
+                    // {sessionId, title, file, cwd, last, pi}, newest first; the title is the first message's first line.
+                    for (const json &entry : reply["sessions"]) {
+                        const std::string id = entry.value("sessionId", std::string());
+                        const std::string file = entry.value("file", std::string());
+                        if (id.empty())
+                            continue;
+                        std::string label = entry.value("title", std::string());
+                        if (label.empty())
+                            label = fs::path(file).filename().string();
+                        sessions.push_back({{"sessionId", id}, {"path", file}, {"label", label}});
+                    }
+                } else
+                    sessions = history_from_index();
+                send({{"command", "history"}, {"sessions", sessions}});
+            });
+}
+
+json AssistantPanel::history_from_index() const
 {
     // The adapter's index of conversations: its id, and the file that holds it. Read as it lies; an index that
     // cannot be read lists nothing.

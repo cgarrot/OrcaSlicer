@@ -68,7 +68,10 @@ private:
     std::string                        workdir() const;
     nlohmann::json                     mcp_servers() const;
     std::map<std::string, std::string> adapter_env() const;
-    nlohmann::json                     history() const;
+    // The adapter's conversations for this app (`history`, a method of its own), newest first as the page lists them;
+    // an adapter without the method is answered from its index file.
+    void                               fetch_history();
+    nlohmann::json                     history_from_index() const;
     // The session remembered for the project open now (AppConfig, by project path).
     std::string                        remembered_session() const;
     void                               remember_session(const std::string &session_id);
