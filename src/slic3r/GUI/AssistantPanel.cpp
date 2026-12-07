@@ -39,7 +39,7 @@ namespace Slic3r { namespace GUI {
 namespace {
 
 // The adapter and what it is given, when the person set no preference: the lab's Pi adapter.
-const char *kDefaultAdapter      = "~/hermes/node/bin/node ~/cad-lab/vibecad/acp/vibecad-acp.mjs";
+const char *kDefaultAdapter      = "~/.hermes/node/bin/node ~/cad-lab/vibecad/acp/vibecad-acp.mjs";
 const char *kDefaultPromptFiles  = "~/cad-lab/orca-agent/INSTRUCTIONS.md|~/cad-lab/orca-agent/skills/orca-printing/SKILL.md";
 const char *kDefaultSessionsDir  = "~/cad-lab/orca-agent/sessions";
 const char *kDefaultSessionsList = "~/cad-lab/vibecad/agent/acp-sessions.json";
