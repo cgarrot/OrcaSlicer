@@ -1577,6 +1577,7 @@ int CLI::run(int argc, char **argv)
         }
         params.unrestricted_scripts = m_config.opt_bool("unrestricted_scripts");
         params.cad                  = m_config.opt_bool("cad");
+        params.assistant            = m_config.opt_bool("assistant");
 
         BOOST_LOG_TRIVIAL(info) << "begin to launch OrcaSlicer GUI soon";
         return Slic3r::GUI::GUI_Run(params);

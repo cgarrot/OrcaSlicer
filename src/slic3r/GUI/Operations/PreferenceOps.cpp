@@ -195,6 +195,9 @@ std::vector<Preference> build_table()
     port.own_row     = true; // it shows the port the server is on, and moves the server
     // TRN %1% is the key of a setting of the Preferences dialog; the sentence says why a script may not change it.
     port.refused     = L("%1%: changing the port moves the MCP server the agents connect to.");
+    Preference& assistant = t.checkbox("assistant_enabled", L("Assistant pane"),
+                                        {L("A pane where an AI agent you set up drives OrcaSlicer at your request through the MCP server. Nothing goes to a printer, and no file is written over, without your approval in the pane.")});
+    assistant.own_row = true; // it only turns the pane on: View > Assistant shows it
     // The switch that lets Python scripts run unrestricted is changed only in its own window, hidden from automation, so
     // its row has no control named after a key and is not in this table.
 

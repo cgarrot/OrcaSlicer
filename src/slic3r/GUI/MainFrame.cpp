@@ -92,6 +92,7 @@
 #include "RecordingIndicator.hpp"
 #include "ActionReplayDialog.hpp"
 #include "AgentActivityPanel.hpp"
+#include "AssistantPanel.hpp"
 #include "RunScriptPanel.hpp"
 #include "CodeEditorWindow.hpp"
 #include "NativeCommands.hpp"
@@ -1414,6 +1415,8 @@ void MainFrame::shutdown()
     if (RunScriptPanel* panel = wxGetApp().run_script_panel_if_built())
         panel->main_window_closing();
     if (AgentActivityPanel* panel = wxGetApp().agent_activity_panel_if_built())
+        panel->main_window_closing();
+    if (AssistantPanel* panel = wxGetApp().assistant_panel_if_built())
         panel->main_window_closing();
     if (m_plater != nullptr)
         m_plater->remove_dock_panes();
@@ -3724,6 +3727,17 @@ void MainFrame::init_menubar_as_editor()
                 return panel != nullptr && panel->on_screen();
             },
             this);
+
+        // The Assistant pane, once the person turned it on in Preferences (it is not in the menu otherwise).
+        if (AssistantPanel::enabled())
+            append_menu_check_item(
+                viewMenu, wxID_ANY, _L("Assistant"), _L("Show or hide the Assistant pane, where an AI agent you set up drives OrcaSlicer at your request"),
+                [](wxCommandEvent&) { wxGetApp().assistant_panel().toggle(); }, this, []() { return true; },
+                []() {
+                    AssistantPanel* panel = wxGetApp().assistant_panel_if_built();
+                    return panel != nullptr && panel->on_screen();
+                },
+                this);
 
         append_menu_item(
             viewMenu, wxID_ANY, _L("Customize Toolbar..."), _L("Choose which toolbar icons are shown and in what order."),

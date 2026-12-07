@@ -41,6 +41,7 @@ struct GUI_InitParams
     // On for this run only: the command line never writes these settings.
     bool unrestricted_scripts = false;   // --unrestricted-scripts
     bool cad                  = false;   // --cad
+    bool assistant            = false;   // --assistant: the Assistant pane for this run
 };
 
 int GUI_Run(GUI_InitParams &params);

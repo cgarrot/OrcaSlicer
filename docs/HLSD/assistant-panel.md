@@ -130,9 +130,16 @@ pane's cards.
 ## Configuration
 
 - `assistant_enabled` (off): nothing of the pane exists, no process, no thread, no policy check beyond a
-  boolean, and the server behaves as without this feature.
-- `assistant_adapter`: the command line of the adapter; `assistant_workdir`: the folder the agent works in
-  (default: the person's documents folder); `assistant_max_changes_per_message`: the limit above.
+  boolean, and the server behaves as without this feature. `--assistant` shows the pane for one run without
+  writing the preference, as `--mcp` opens the server.
+- The adapter: `assistant_adapter` (its command line: a program and its arguments; the default is the lab's Node and
+  `vibecad-acp.mjs`), `assistant_path` (folders added to the child's PATH, since an app started from the desktop has
+  the bare one and the adapter runs `pi` by name; Homebrew's, `/usr/local/bin` and every Node under `~/.nvm` are
+  added regardless), `assistant_workdir` (the agent's folder: the project's, else the person's documents),
+  `assistant_prompt_files` (the agent's instructions and skill, `|`-separated), `assistant_sessions_dir`,
+  `assistant_sessions_list` (the adapter's index of conversations), `assistant_mesh_alias`. Each of these is
+  also read from the environment when the person's shell sets it, which wins over the default.
+- `assistant_max_changes_per_message`: the limit above.
 - The endpoint: the pane needs the MCP server; when the person opens the pane with the server off, the pane
   turns the endpoint on for this run (it is in-process, on loopback, with the datadir's token) and says so;
   it never changes the `mcp_enabled` preference.

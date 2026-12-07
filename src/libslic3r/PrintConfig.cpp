@@ -13465,6 +13465,11 @@ CLIMiscConfigDef::CLIMiscConfigDef()
     def->tooltip = L("Show the Design tab and offer its commands for this run, whatever the CAD feature preference says.");
     def->set_default_value(new ConfigOptionBool(false));
 
+    def = this->add("assistant", coBool);
+    def->label = L("Assistant pane");
+    def->tooltip = L("Show the Assistant pane, where an AI agent you set up drives OrcaSlicer at your request, for this run, whatever the preference says. The MCP server is turned on for the run.");
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("outputdir", coString);
     def->label = L("Output directory");
     def->tooltip = L("This is the output directory for exported files. With --run, it is where the run's files go: a replay's result.json and screenshots, and the files saved without a path.");

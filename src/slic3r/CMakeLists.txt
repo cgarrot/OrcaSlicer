@@ -147,6 +147,10 @@ set(SLIC3R_GUI_SOURCES
     GUI/ActionReplayDialog.hpp
     GUI/AgentActivityPanel.cpp
     GUI/AgentActivityPanel.hpp
+    GUI/AssistantPanel.cpp
+    GUI/AssistantPanel.hpp
+    GUI/AssistantProcess.cpp
+    GUI/AssistantProcess.hpp
     GUI/NativeCommandMenuItems.hpp
     GUI/NativeCommands.cpp
     GUI/NativeCommands.hpp

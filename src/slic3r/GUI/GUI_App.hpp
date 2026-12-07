@@ -127,6 +127,7 @@ class UpgradeNetworkJob;
 namespace Mcp {
 class McpEndpoint;
 }
+class AssistantPanel;
 
 typedef std::function<void(int status, int percent, bool& cancel)> InstallProgressFn;
 
@@ -400,6 +401,9 @@ private:
     std::unique_ptr<Mcp::McpEndpoint> m_mcp_endpoint;
     std::unique_ptr<RunScriptPanel> m_run_script_panel;
     std::unique_ptr<AgentActivityPanel> m_agent_activity_panel;
+    // The Assistant pane's controller (docs/HLSD/assistant-panel.md), built on first use while the `assistant_enabled`
+    // preference is on; its adapter process goes before the automation runtime it talks to.
+    std::unique_ptr<AssistantPanel>     m_assistant_panel;
     bool             m_show_gcode_window{true};
     boost::thread    m_check_network_thread;
 public:
@@ -421,6 +425,8 @@ public:
     // in force: the preference, or --cad for this run
     bool is_enable_cad_feature() const { return cad_feature_setting() || cad_feature_set_for_run(); }
     bool cad_feature_set_for_run() const { return this->init_params != nullptr && this->init_params->cad; }
+    // --assistant: the Assistant pane is on for this run (docs/HLSD/assistant-panel.md).
+    bool assistant_set_for_run() const { return this->init_params != nullptr && this->init_params->assistant; }
     inline bool     is_auto_close_sketch_loops() { return !this->app_config
         || this->app_config->get_bool("auto_close_sketch_loops"); }
 #endif
@@ -718,6 +724,9 @@ public:
     // log it shows, goes away.
     AgentActivityPanel& agent_activity_panel();
     AgentActivityPanel* agent_activity_panel_if_built() { return m_agent_activity_panel.get(); }
+    // The Assistant pane's controller, built on first use (the pane itself is built when shown).
+    AssistantPanel&     assistant_panel();
+    AssistantPanel*     assistant_panel_if_built() { return m_assistant_panel.get(); }
 
     void            on_show_check_privacy_dlg(int online_login = 0, const std::string& provider = ORCA_CLOUD_PROVIDER);
     void            show_check_privacy_dlg(wxCommandEvent& evt);

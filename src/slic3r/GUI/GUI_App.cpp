@@ -202,6 +202,7 @@
 #include "MainFrame.hpp"
 #include "Plater.hpp"
 #include "AgentActivityPanel.hpp"
+#include "AssistantPanel.hpp"
 #include "RunScriptPanel.hpp"
 #include "GLCanvas3D.hpp"
 #include "EncodedFilament.hpp"
@@ -3992,6 +3993,13 @@ bool GUI_App::on_init_inner()
 #endif
             this->post_init();
 
+            // --assistant shows the Assistant pane for this run, once the main window is up.
+            if (assistant_set_for_run())
+                wxTheApp->CallAfter([this] {
+                    if (mainframe != nullptr)
+                        assistant_panel().show();
+                });
+
             update_publish_status();
         }
 
@@ -5196,6 +5204,8 @@ void GUI_App::recreate_GUI(const wxString &msg_name)
         m_run_script_panel->main_window_rebuilt();
     if (m_agent_activity_panel)
         m_agent_activity_panel->main_window_rebuilt();
+    if (m_assistant_panel)
+        m_assistant_panel->main_window_rebuilt();
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "recreate_GUI exit";
 }
@@ -8703,6 +8713,10 @@ void GUI_App::destroy_automation()
     // The Run Script panel's session is a job of the runtime, and the Agent Activity pane listens to its log: they go first.
     m_run_script_panel.reset();
     m_agent_activity_panel.reset();
+    // The Assistant pane's adapter talks to the endpoint: it goes before the endpoint does.
+    if (m_assistant_panel)
+        m_assistant_panel->shutdown();
+    m_assistant_panel.reset();
     stop_automation();
     // Outside any event loop, so nothing the waits hold up can be running. A request thread still inside the
     // protocol reaches the runtime's core through it: then neither is freed.
@@ -8729,6 +8743,13 @@ AgentActivityPanel& GUI_App::agent_activity_panel()
     if (!m_agent_activity_panel)
         m_agent_activity_panel = std::make_unique<AgentActivityPanel>();
     return *m_agent_activity_panel;
+}
+
+AssistantPanel& GUI_App::assistant_panel()
+{
+    if (!m_assistant_panel)
+        m_assistant_panel = std::make_unique<AssistantPanel>();
+    return *m_assistant_panel;
 }
 
 #ifdef __linux__
