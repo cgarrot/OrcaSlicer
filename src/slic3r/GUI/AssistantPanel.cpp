@@ -33,6 +33,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <optional>
+#include <sstream>
 #include <wx/app.h>
 #include <wx/clipbrd.h>
 #include <wx/dataobj.h>
@@ -847,8 +848,9 @@ std::string AssistantPanel::resolve_program(const std::string &program) const
     if (expanded.find('/') != std::string::npos)
         return expanded;
     boost::system::error_code ec;
-    for (std::string dir : boost::program_options::split_unix(tool_path())) {
-        boost::trim(dir);
+    std::string               path = tool_path(), dir;
+    std::stringstream         dirs(path);
+    while (std::getline(dirs, dir, ':')) {   // the PATH's separator on every platform the pane builds it for
         if (dir.empty())
             continue;
         const fs::path candidate = fs::path(dir) / expanded;
