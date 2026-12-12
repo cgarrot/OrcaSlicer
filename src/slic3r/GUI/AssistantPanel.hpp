@@ -81,6 +81,8 @@ private:
     std::vector<std::string>           dictation_command() const;
     void                               dictation_start();
     void                               dictation_stop(bool cancel);
+    // What the page knows of the session, as its ⓘ shows it.
+    nlohmann::json                     session_payload(bool with_undo) const;
     // The adapter's conversations for this app (`history`, a method of its own), newest first as the page lists them;
     // an adapter without the method is answered from its index file.
     void                               fetch_history();
@@ -105,6 +107,8 @@ private:
     nlohmann::json                          m_config_options = nlohmann::json::array();
     int                                     m_next_id        = 1;
     std::map<int, std::function<void(const nlohmann::json &)>> m_pending;
+    // What the adapter calls itself (its initialize reply).
+    std::string                             m_adapter_info;
     std::string                             m_status_state;
     std::string                             m_status_text;
 };

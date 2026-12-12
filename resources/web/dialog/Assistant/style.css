@@ -124,3 +124,19 @@ pre.out { margin: 0 10px 6px 34px; padding: 6px 8px; font: 11.5px/1.4 ui-monospa
 /* The microphone button while it records (a red disc) and while it transcribes (the accent). */
 .icon.mic.recording { background: var(--plugin-status-danger); color: #fff; border-radius: 50%; }
 .icon.mic.transcribing { color: var(--main-color); background: var(--row-hover); }
+
+/* Copy under an answer, and under a tool's result. */
+.bar { display: flex; gap: 6px; margin: 4px 0 0; }
+.mini { background: none; border: 1px solid var(--border); border-radius: 6px; color: var(--muted); font-size: 11px; padding: 1px 7px; cursor: pointer; }
+.mini:hover { color: var(--text); background: var(--row-hover); }
+.mini:disabled { color: var(--plugin-status-ok); border-color: var(--plugin-status-ok); cursor: default; }
+.out-wrap pre.out { margin-bottom: 2px; }
+.out-wrap .bar { margin: 0 10px 6px 34px; }
+
+/* The agent's identity, from the header's ⓘ. */
+.pop { position: absolute; top: 100%; right: 44px; z-index: 5; width: 360px; max-width: 92vw; max-height: 70vh; overflow: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; box-shadow: 0 8px 24px rgba(0,0,0,.3); }
+.info-row { display: grid; grid-template-columns: 110px 1fr auto; align-items: center; gap: 6px; padding: 3px 0; font-size: 12px; }
+.info-label { color: var(--muted); }
+.info-value { font-family: ui-monospace, Menlo, Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.info-value.long { white-space: normal; overflow-wrap: anywhere; word-break: break-all; }
+.info-note { color: var(--muted); font-size: 11px; padding: 0 0 4px 116px; }

@@ -34,6 +34,8 @@
 #include <fstream>
 #include <optional>
 #include <wx/app.h>
+#include <wx/clipbrd.h>
+#include <wx/dataobj.h>
 #include <wx/filefn.h>
 #include <wx/filename.h>
 #include <wx/mstream.h>
@@ -131,6 +133,23 @@ json page_strings()
         {"dictation_transcribing", _u8L("Transcribing…")},
         // TRN Assistant pane: the dictation program failed; %s is its message.
         {"dictation_error", _u8L("Dictation: %s")},
+        // TRN Assistant pane: the copy buttons under an answer and a tool's result.
+        {"copy", _u8L("Copy")},
+        {"copied", _u8L("Copied")},
+        {"copy_result", _u8L("Copy result")},
+        {"copy_short", _u8L("Copy")},
+        // TRN Assistant pane: the ⓘ button and what it lists about the agent.
+        {"info_title", _u8L("About the agent")},
+        {"info_agent", _u8L("Agent")},
+        {"info_alias", _u8L("Mesh alias")},
+        // TRN %s is a list of room names.
+        {"info_rooms", _u8L("Rooms: %s")},
+        {"info_model", _u8L("Model")},
+        {"info_session", _u8L("ACP session")},
+        {"info_pi_session", _u8L("Pi session")},
+        {"info_pi_file", _u8L("Session file")},
+        {"info_server", _u8L("OrcaSlicer MCP server")},
+        {"info_adapter", _u8L("Adapter")},
     };
 }
 
@@ -361,7 +380,7 @@ void AssistantPanel::handle(const json &payload)
                     m_config_options = reply.value("configOptions", json::array());
                     if (reply.contains("_meta"))
                         m_agent = reply["_meta"].value("pi", json::object());
-                    send({{"command", "session"}, {"agent", m_agent}, {"configOptions", m_config_options}});
+                    send(session_payload(false));
                 });
     } else if (command == "history") {
         fetch_history();
@@ -387,6 +406,13 @@ void AssistantPanel::handle(const json &payload)
         send({{"command", "approval_decided"}, {"id", Mcp::arg_string(payload, "id")}, {"decision", "refuse"}});
     } else if (command == "attach_view") {
         attach_view();
+    } else if (command == "copy") {
+        // The page's clipboard is the app's: a text the person copies goes through the app's clipboard.
+        const std::string text = Mcp::arg_string(payload, "text");
+        if (!text.empty() && wxTheClipboard != nullptr && wxTheClipboard->Open()) {
+            wxTheClipboard->SetData(new wxTextDataObject(from_u8(text)));
+            wxTheClipboard->Close();
+        }
     } else if (command == "selection") {
         int         count = 0;
         const json  selection = selection_description(count);
@@ -551,6 +577,23 @@ std::string AssistantPanel::selection_description(int &count) const
     return out;
 }
 
+// What the page knows of the session: the agent (its Pi session, mesh alias, model), the ACP session, the app's server
+// address (never its token), the adapter and what it calls itself.
+json AssistantPanel::session_payload(bool with_undo) const
+{
+    json servers = mcp_servers();
+    json payload = {{"command", "session"},
+                    {"agent", m_agent},
+                    {"configOptions", m_config_options},
+                    {"sessionId", m_session_id},
+                    {"serverUrl", servers.is_array() && !servers.empty() ? servers[0].value("url", std::string()) : std::string()},
+                    {"adapter", preference("assistant_adapter", kDefaultAdapter)},
+                    {"agentName", m_adapter_info}};
+    if (with_undo)
+        payload["undo"] = nullptr;
+    return payload;
+}
+
 // ---- the adapter ------------------------------------------------------------------------------------------------------
 
 bool AssistantPanel::ensure_started()
@@ -599,9 +642,14 @@ bool AssistantPanel::ensure_started()
         send({{"command", "notice"}, {"level", "error"}, {"text", error}});
         return false;
     }
-    request("initialize", {{"protocolVersion", 1}, {"clientCapabilities", json::object()}}, [this, alive = m_alive](const json &) {
-        if (alive->load())
-            start_session(true);
+    request("initialize", {{"protocolVersion", 1}, {"clientCapabilities", json::object()}}, [this, alive = m_alive](const json &reply) {
+        if (!alive->load())
+            return;
+        // What the adapter calls itself: "vibecad-pi 0.1.0 (Pi (vibecad))".
+        const json info = reply.value("agentInfo", json::object());
+        m_adapter_info  = info.value("name", std::string()) + (info.contains("version") ? " " + info.value("version", std::string()) : std::string()) +
+                         (info.contains("title") ? " (" + info.value("title", std::string()) + ")" : std::string());
+        start_session(true);
     });
     return true;
 }
@@ -641,7 +689,7 @@ void AssistantPanel::start_session(bool resume)
                 m_config_options = reply.value("configOptions", json::array());
                 m_agent          = reply.contains("_meta") ? reply["_meta"].value("pi", json::object()) : json::object();
                 remember_session(m_session_id);
-                send({{"command", "session"}, {"agent", m_agent}, {"configOptions", m_config_options}, {"undo", nullptr}});
+                send(session_payload(true));
                 set_status("ready");
                 // The reasoning level the person chose for the pane (a level remembered from another chat, such as
                 // "max", answers in minutes between two calls): asked of the agent unless it is the current one.
@@ -654,7 +702,7 @@ void AssistantPanel::start_session(bool resume)
                                 m_config_options = reply.value("configOptions", json::array());
                                 if (reply.contains("_meta"))
                                     m_agent = reply["_meta"].value("pi", json::object());
-                                send({{"command", "session"}, {"agent", m_agent}, {"configOptions", m_config_options}});
+                                send(session_payload(false));
                             });
             });
 }

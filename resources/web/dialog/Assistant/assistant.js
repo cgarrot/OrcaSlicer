@@ -61,6 +61,14 @@ function userNode(item) {
   return node;
 }
 
+// A mini button that copies text through the host (the page's clipboard is the app's).
+function copyButton(text, label) {
+  const b = el("button", "mini", label || T2("copy", "Copy"));
+  b.type = "button";
+  b.addEventListener("click", () => { send("copy", { text }); const before = b.textContent; b.textContent = T2("copied", "Copied"); b.disabled = true; setTimeout(() => { b.textContent = before; b.disabled = false; }, 1500); });
+  return b;
+}
+
 function assistantNode(item) {
   const node = el("div", "msg assistant");
   if (item.thought) {
@@ -69,7 +77,10 @@ function assistantNode(item) {
     const body = el("div", "thought-text md"); body.innerHTML = M.markdown(item.thought); d.append(body);
     node.append(d);
   }
-  if (item.text) { const body = el("div", "md"); body.innerHTML = M.markdown(item.text); node.append(body); }
+  if (item.text) {
+    const body = el("div", "md"); body.innerHTML = M.markdown(item.text); node.append(body);
+    if (item.closed) { const bar = el("div", "bar"); bar.append(copyButton(item.text)); node.append(bar); }
+  }
   if (!item.text && !item.thought && !item.closed) node.append(el("div", "typing", "<span></span><span></span><span></span>"));
   return node;
 }
@@ -85,13 +96,16 @@ function toolRow(tool) {
   if (args) row.append(el("span", "args", args));
   row.append(el("span", "dur", fmtDuration(M.durationMs(tool))));
   const toggle = () => {
-    const shown = row.nextElementSibling && row.nextElementSibling.classList.contains("out");
+    const shown = row.nextElementSibling && row.nextElementSibling.classList.contains("out-wrap");
     const parent = row.parentNode;
-    for (const o of parent.querySelectorAll(":scope > .out")) o.remove();
+    for (const o of parent.querySelectorAll(":scope > .out-wrap")) o.remove();
     if (shown) return;
+    const wrap = el("div", "out-wrap");
     const pre = el("pre", "out");
     pre.textContent = M.outputText(tool, 2000) || T2("no_output", "(no result)");
-    parent.insertBefore(pre, row.nextSibling);
+    const bar = el("div", "bar"); bar.append(copyButton(tool.output || "", T2("copy_result", "Copy result")));
+    wrap.append(pre, bar);
+    parent.insertBefore(wrap, row.nextSibling);
   };
   row.addEventListener("click", toggle);
   row.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });
@@ -275,6 +289,7 @@ function handle(msg) {
       configOptions = msg.configOptions || [];
       M.setAgent(conv, msg.agent || null);
       undoIndex = msg.undo === undefined ? null : msg.undo;
+      sessionInfo = { sessionId: msg.sessionId || sessionInfo.sessionId, serverUrl: msg.serverUrl || sessionInfo.serverUrl, adapter: msg.adapter || sessionInfo.adapter, agentName: msg.agentName || sessionInfo.agentName };
       break;
     case "update": M.apply(conv, msg.update); break;
     case "approval": M.addApproval(conv, msg.approval); break;
@@ -357,6 +372,41 @@ function renderHistoryMenu() {
 
 function closeMenus() { $("history-menu").hidden = true; $("history-btn").setAttribute("aria-expanded", "false"); }
 
+let sessionInfo = { sessionId: "", serverUrl: "", adapter: "", agentName: "" };   // what the host says of the session
+
+// What the agent is: its adapter, its Pi session, its place on the mesh, its model, the app's server; a copy button a line.
+function renderInfo() {
+  const pop = $("info-pop");
+  pop.replaceChildren();
+  const a = conv.agent || {};
+  const rows = [
+    [T2("info_agent", "Agent"), sessionInfo.agentName],
+    [T2("info_alias", "Mesh alias"), a.meshAlias ? "@" + a.meshAlias : "", (a.meshRooms || []).length ? T2("info_rooms", "Rooms: %s", a.meshRooms.join(", ")) : ""],
+    [T2("info_model", "Model"), [a.model, a.thinking].filter(Boolean).join(" · ")],
+    [T2("info_session", "ACP session"), sessionInfo.sessionId],
+    [T2("info_pi_session", "Pi session"), a.sessionId],
+    [T2("info_pi_file", "Session file"), a.sessionFile],
+    [T2("info_server", "OrcaSlicer MCP server"), sessionInfo.serverUrl],
+    [T2("info_adapter", "Adapter"), sessionInfo.adapter],
+  ];
+  for (const [label, value, note] of rows) {
+    const row = el("div", "info-row");
+    row.append(el("span", "info-label", label));
+    const v = el("span", "info-value", value || "—");
+    if (value) { v.title = value; row.append(v); if (value.length > 60) v.classList.add("long"); row.append(copyButton(value, T2("copy_short", "⧉"))); }
+    else row.append(v);
+    pop.append(row);
+    if (note) pop.append(el("div", "info-note", note));
+  }
+}
+
+function toggleInfo() {
+  const pop = $("info-pop");
+  if (!pop.hidden) { pop.hidden = true; return; }
+  renderInfo();
+  pop.hidden = false;
+}
+
 function OnInit() {
   TranslatePage();
   $("send").addEventListener("click", submit);
@@ -368,7 +418,10 @@ function OnInit() {
   $("new").addEventListener("click", () => { send("new"); });
   $("attach-view").addEventListener("click", () => { send("attach_view"); M.addNotice(conv, "info", T2("capturing", "Capturing the 3D view…")); });
   $("attach-selection").addEventListener("click", () => { send("selection", { attach: true }); });
+  $("info-btn").addEventListener("click", (e) => { e.stopPropagation(); closeMenus(); toggleInfo(); });
+  $("info-pop").addEventListener("click", (e) => e.stopPropagation());
   $("history-btn").addEventListener("click", (e) => {
+    $("info-pop").hidden = true;
     e.stopPropagation();
     const menu = $("history-menu");
     if (!menu.hidden) { closeMenus(); return; }
@@ -377,7 +430,10 @@ function OnInit() {
     menu.hidden = false;
     $("history-btn").setAttribute("aria-expanded", "true");
   });
-  document.addEventListener("click", (e) => { if (!$("history-menu").contains(e.target) && e.target !== $("history-btn") && !$("history-btn").contains(e.target)) closeMenus(); });
+  document.addEventListener("click", (e) => {
+    if (!$("history-menu").contains(e.target) && !$("history-btn").contains(e.target)) closeMenus();
+    if (!$("info-pop").contains(e.target) && !$("info-btn").contains(e.target)) $("info-pop").hidden = true;
+  });
   $("model").addEventListener("change", () => send("config", { id: "model", value: $("model").value }));
   $("thinking").addEventListener("change", () => send("config", { id: "thinkingLevel", value: $("thinking").value }));
   M.setStatus(conv, "starting");
