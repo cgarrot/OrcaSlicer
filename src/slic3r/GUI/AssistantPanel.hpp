@@ -68,6 +68,9 @@ private:
     std::string                        workdir() const;
     nlohmann::json                     mcp_servers() const;
     std::map<std::string, std::string> adapter_env() const;
+    // The PATH the pane's children get (the app's, then the tool folders), and a command line's program resolved on it.
+    std::string                        tool_path() const;
+    std::string                        resolve_program(const std::string &program) const;
     // A capture of the 3D view for the message (the page's View button): a JPEG in base64, or a notice.
     void                               attach_view();
     // What is selected in the 3D view, one object or part a line, in the agent's words; `count` its lines.
@@ -89,8 +92,9 @@ private:
     std::shared_ptr<std::atomic<bool>>     m_alive;
     AssistantPane *                         m_pane = nullptr;
     std::unique_ptr<AssistantProcess>       m_process;
-    // The dictation program while it records or transcribes.
+    // The dictation program while it records or transcribes, and whether its transcript came.
     std::unique_ptr<AssistantProcess>       m_dictation;
+    bool                                    m_dictation_text = false;
     bool                                    m_wanted         = false;
     // The main window was rebuilt and the pane is wanted back: built at the next idle.
     bool                                    m_rebuild_pending = false;

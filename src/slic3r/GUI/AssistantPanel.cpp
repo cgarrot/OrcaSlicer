@@ -24,6 +24,7 @@
 #include <boost/filesystem/fstream.hpp>
 #include <boost/filesystem/operations.hpp>
 #include <boost/filesystem/path.hpp>
+#include <boost/algorithm/string/trim.hpp>
 #include <boost/program_options/parsers.hpp>
 #include <boost/process/environment.hpp>
 #include <nlohmann/json.hpp>
@@ -433,7 +434,7 @@ void AssistantPanel::dictation_start()
         return;
     const std::vector<std::string> words = dictation_command();
     std::string                     error;
-    const fs::path                 exe = fs::path(words.front());
+    const fs::path                 exe = fs::path(resolve_program(words.front()));
     const std::vector<std::string> args(words.begin() + 1, words.end());
     m_dictation->start(
         exe, args, fs::path(workdir()), adapter_env(),
@@ -445,16 +446,20 @@ void AssistantPanel::dictation_start()
                     send({{"command", "dictation"}, {"state", "recording"}});
                 else if (message.value("transcribing", false))
                     send({{"command", "dictation"}, {"state", "transcribing"}});
-                else if (message.contains("text"))
+                else if (message.contains("text")) {
+                    m_dictation_text = true;
                     send({{"command", "dictation"}, {"state", "idle"}, {"text", message.value("text", std::string())}});
-                else if (message.contains("error"))
+                } else if (message.contains("error"))
                     send({{"command", "dictation"}, {"state", "idle"}, {"error", message.value("error", std::string())}});
             });
         },
+        // Its end: what it wrote that was not JSON is an error only when no transcript came.
         [this, alive = m_alive](int, const std::string &tail) {
             wxGetApp().CallAfter([this, alive, tail] {
-                if (alive->load())
-                    send({{"command", "dictation"}, {"state", "idle"}, {"error", tail}});
+                if (!alive->load())
+                    return;
+                const bool failed = !std::exchange(m_dictation_text, false);
+                send({{"command", "dictation"}, {"state", "idle"}, {"error", failed ? tail : std::string()}});
             });
         },
         error);
@@ -571,7 +576,7 @@ bool AssistantPanel::ensure_started()
     }
     set_status("starting");
     std::string error;
-    const fs::path exe = fs::path(words.front());
+    const fs::path exe = fs::path(resolve_program(words.front()));
     std::vector<std::string> args(words.begin() + 1, words.end());
     const bool ok = m_process->start(
         exe, args, fs::path(workdir()), adapter_env(),
@@ -750,10 +755,20 @@ std::map<std::string, std::string> AssistantPanel::adapter_env() const
     for (const auto &[key, value] : wanted)
         if (std::getenv(key) == nullptr)
             env[key] = value;
-    // The adapter runs `pi` and `node` by name, and an app started from the desktop has the bare PATH: the tool
-    // folders come last, the preference's first among them.
-    std::string path = boost::this_process::environment()["PATH"].to_string();
-    auto              append = [&path](const std::string &dir) {
+    const std::string path = tool_path();
+    if (!path.empty())
+        env["PATH"] = path;
+    if (Mcp::McpEndpoint *endpoint = wxGetApp().mcp_endpoint(); endpoint != nullptr && endpoint->serving())
+        env["ORCA_MCP_TOKEN"] = endpoint->token();
+    return env;
+}
+
+// The PATH the pane's children get: this process's, then the tool folders a desktop-started app lacks. The
+// adapter runs `pi` and `node` by name, and the dictation program is a Node script.
+std::string AssistantPanel::tool_path() const
+{
+    std::string              path = boost::this_process::environment()["PATH"].to_string();
+    auto                     append = [&path](const std::string &dir) {
         if (dir.empty() || (":" + path + ":").find(":" + dir + ":") != std::string::npos)
             return;
         path += path.empty() ? dir : ":" + dir;
@@ -763,21 +778,36 @@ std::map<std::string, std::string> AssistantPanel::adapter_env() const
     const fs::path home = fs::path(into_u8(wxGetHomeDir()));
     append("/opt/homebrew/bin");
     append("/usr/local/bin");
-    append((home / ".local" / "bin").string());   // pi-voice-stt, the dictation program
-    std::vector<std::string> nodes;
-    boost::system::error_code    ec;
+    append((home / ".local" / "bin").string());          // pi-voice-stt, the dictation program
+    append((home / ".hermes" / "node" / "bin").string()); // the Node the lab's adapter runs on
+    std::vector<std::string>  nodes;
+    boost::system::error_code ec;
     if (fs::exists(home / ".nvm" / "versions" / "node", ec))
         for (const fs::directory_entry &entry : fs::directory_iterator(home / ".nvm" / "versions" / "node"))
             if (entry.is_directory())
                 nodes.push_back((entry.path() / "bin").string());
-    std::sort(nodes.begin(), nodes.end());   // the newest Node's folder last: it wins nothing on `node`, which the adapter names in full
+    std::sort(nodes.begin(), nodes.end()); // the newest Node's folder last
     for (const std::string &dir : nodes)
         append(dir);
-    if (!path.empty())
-        env["PATH"] = path;
-    if (Mcp::McpEndpoint *endpoint = wxGetApp().mcp_endpoint(); endpoint != nullptr && endpoint->serving())
-        env["ORCA_MCP_TOKEN"] = endpoint->token();
-    return env;
+    return path;
+}
+
+// A program named on a command line: a path as it is (its `~` expanded); a bare name, looked up in the children's PATH.
+std::string AssistantPanel::resolve_program(const std::string &program) const
+{
+    const std::string expanded = expand_user(program);
+    if (expanded.find('/') != std::string::npos)
+        return expanded;
+    boost::system::error_code ec;
+    for (std::string dir : boost::program_options::split_unix(tool_path())) {
+        boost::trim(dir);
+        if (dir.empty())
+            continue;
+        const fs::path candidate = fs::path(dir) / expanded;
+        if (fs::exists(candidate, ec))
+            return candidate.string();
+    }
+    return expanded;
 }
 
 void AssistantPanel::fetch_history()
