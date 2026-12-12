@@ -9,6 +9,7 @@
 #include "Selection.hpp"
 #include "Mcp/McpEndpoint.hpp"
 #include "Mcp/McpTools.hpp"
+#include "Mcp/AutomationRuntime.hpp"
 #include "Mcp/ScreenCapture.hpp"
 #include "Mcp/WindowNames.hpp"
 #include "Plater.hpp"
@@ -119,6 +120,16 @@ json page_strings()
         {"approved", _u8L("Approved")},
         {"refused", _u8L("Refused")},
         {"no_history", _u8L("No conversation yet")},
+        // TRN Assistant pane: the row shown while the model thinks, after the person's message or a call's result.
+        {"thinking", _u8L("The model is thinking…")},
+        // TRN Assistant pane: the status line names the agent's reasoning level; %s is the level.
+        {"reasoning_level", _u8L("· reasoning %s")},
+        // TRN Assistant pane: the microphone button (a dictation program records and transcribes into the box).
+        {"dictation_start", _u8L("Dictate")},
+        {"dictation_stop", _u8L("Stop dictation")},
+        {"dictation_transcribing", _u8L("Transcribing…")},
+        // TRN Assistant pane: the dictation program failed; %s is its message.
+        {"dictation_error", _u8L("Dictation: %s")},
     };
 }
 
@@ -180,7 +191,7 @@ bool AssistantPanel::enabled()
            (wxGetApp().app_config->get_bool("assistant_enabled") || wxGetApp().assistant_set_for_run());
 }
 
-AssistantPanel::AssistantPanel() : m_alive(std::make_shared<std::atomic<bool>>(true)), m_process(std::make_unique<AssistantProcess>())
+AssistantPanel::AssistantPanel() : m_alive(std::make_shared<std::atomic<bool>>(true)), m_process(std::make_unique<AssistantProcess>()), m_dictation(std::make_unique<AssistantProcess>())
 {
     // The pane comes back after a rebuild once the old main window is gone, as the Agent Activity pane's does.
     wxGetApp().Bind(wxEVT_IDLE, [this, alive = m_alive](wxIdleEvent &event) {
@@ -263,6 +274,8 @@ void AssistantPanel::shutdown()
 {
     if (m_process)
         m_process->stop();
+    if (m_dictation)
+        m_dictation->stop(1);
     m_pending.clear();
 }
 
@@ -328,6 +341,16 @@ void AssistantPanel::handle(const json &payload)
     } else if (command == "cancel") {
         if (!m_session_id.empty())
             notify("session/cancel", {{"sessionId", m_session_id}});
+        // The agent's turn ends; the work it started in the app (a slice, an export) goes on unless it is stopped too.
+        cancel_agent_jobs();
+    } else if (command == "dictate") {
+        const std::string action = Mcp::arg_string(payload, "action");
+        if (action == "start")
+            dictation_start();
+        else if (action == "stop")
+            dictation_stop(false);
+        else if (action == "cancel")
+            dictation_stop(true);
     } else if (command == "config") {
         request("session/set_config_option",
                 {{"sessionId", m_session_id}, {"configId", Mcp::arg_string(payload, "id")}, {"value", Mcp::arg_string(payload, "value")}},
@@ -371,6 +394,84 @@ void AssistantPanel::handle(const json &payload)
             reply["attach"] = true;
         send(reply);
     }
+}
+
+// ---- the app's work under the agent's turn --------------------------------------------------------------------------
+
+// Stops the jobs the agent started and left running (a slice, an export), as Stop asks: the person's own jobs stay.
+void AssistantPanel::cancel_agent_jobs()
+{
+    Mcp::AutomationRuntime *runtime = wxGetApp().automation_if_started();
+    if (runtime == nullptr)
+        return;
+    // The operations running (a slice, an export started by a call): stopped as job_cancel stops them.
+    for (const std::string &id : runtime->jobs().running_operations())
+        runtime->cancel_operations_of(id);
+}
+
+// ---- dictation --------------------------------------------------------------------------------------------------------
+
+// The dictation program (pi-voice-stt by default): it records the microphone until a line comes on its stdin, then
+// transcribes, one JSON object a line on its stdout ({"recording":true}, {"transcribing":true}, {"text":"…"}, {"error":"…"}).
+std::vector<std::string> AssistantPanel::dictation_command() const
+{
+    std::vector<std::string> words;
+    try {
+        for (std::string &word : boost::program_options::split_unix(preference("assistant_dictation_command", "pi-voice-stt dictate")))
+            words.push_back(expand_user(word));
+    } catch (const std::exception &) {
+        words.clear();
+    }
+    if (words.empty())
+        words.push_back("pi-voice-stt");
+    return words;
+}
+
+void AssistantPanel::dictation_start()
+{
+    if (m_dictation && m_dictation->running())
+        return;
+    const std::vector<std::string> words = dictation_command();
+    std::string                     error;
+    const fs::path                 exe = fs::path(words.front());
+    const std::vector<std::string> args(words.begin() + 1, words.end());
+    m_dictation->start(
+        exe, args, fs::path(workdir()), adapter_env(),
+        [this, alive = m_alive](const json &message) {
+            wxGetApp().CallAfter([this, alive, message] {
+                if (!alive->load())
+                    return;
+                if (message.value("recording", false))
+                    send({{"command", "dictation"}, {"state", "recording"}});
+                else if (message.value("transcribing", false))
+                    send({{"command", "dictation"}, {"state", "transcribing"}});
+                else if (message.contains("text"))
+                    send({{"command", "dictation"}, {"state", "idle"}, {"text", message.value("text", std::string())}});
+                else if (message.contains("error"))
+                    send({{"command", "dictation"}, {"state", "idle"}, {"error", message.value("error", std::string())}});
+            });
+        },
+        [this, alive = m_alive](int, const std::string &tail) {
+            wxGetApp().CallAfter([this, alive, tail] {
+                if (alive->load())
+                    send({{"command", "dictation"}, {"state", "idle"}, {"error", tail}});
+            });
+        },
+        error);
+    if (!error.empty())
+        send({{"command", "dictation"}, {"state", "idle"}, {"error", error}});
+}
+
+// Ends the recording: a line on the program's stdin asks for the transcript; `cancel` kills it with no transcript.
+void AssistantPanel::dictation_stop(bool cancel)
+{
+    if (m_dictation == nullptr || !m_dictation->running())
+        return;
+    if (cancel) {
+        m_dictation->stop(1);
+        return;
+    }
+    m_dictation->send(json{{"op", "stop"}});
 }
 
 // A capture of the Prepare view's 3D canvas, as a JPEG under 1600 px on its long side (what the agent needs to see
@@ -537,6 +638,19 @@ void AssistantPanel::start_session(bool resume)
                 remember_session(m_session_id);
                 send({{"command", "session"}, {"agent", m_agent}, {"configOptions", m_config_options}, {"undo", nullptr}});
                 set_status("ready");
+                // The reasoning level the person chose for the pane (a level remembered from another chat, such as
+                // "max", answers in minutes between two calls): asked of the agent unless it is the current one.
+                const std::string level = preference("assistant_thinking", "medium");
+                if (!level.empty() && m_agent.value("thinking", std::string()) != level)
+                    request("session/set_config_option", {{"sessionId", m_session_id}, {"configId", "thinkingLevel"}, {"value", level}},
+                            [this, alive = m_alive](const json &reply) {
+                                if (!alive->load() || reply.contains("error"))
+                                    return;
+                                m_config_options = reply.value("configOptions", json::array());
+                                if (reply.contains("_meta"))
+                                    m_agent = reply["_meta"].value("pi", json::object());
+                                send({{"command", "session"}, {"agent", m_agent}, {"configOptions", m_config_options}});
+                            });
             });
 }
 
@@ -649,6 +763,7 @@ std::map<std::string, std::string> AssistantPanel::adapter_env() const
     const fs::path home = fs::path(into_u8(wxGetHomeDir()));
     append("/opt/homebrew/bin");
     append("/usr/local/bin");
+    append((home / ".local" / "bin").string());   // pi-voice-stt, the dictation program
     std::vector<std::string> nodes;
     boost::system::error_code    ec;
     if (fs::exists(home / ".nvm" / "versions" / "node", ec))

@@ -11,6 +11,8 @@ let configOptions = [];
 let history = [];
 let undoIndex = null;      // the host's handle of the last message's undo, or null
 let selectionCount = 0;    // what is selected in the 3D view (the host says), for the Selection button's badge
+let dictation = "idle";   // the dictation program's state
+let sendAfterTranscript = false;
 const expanded = new Set(); // groups the person opened by hand
 
 function $(id) { return document.getElementById(id); }
@@ -29,6 +31,7 @@ function el(tag, className, text) {
 }
 function fmtDuration(ms) {
   if (ms === null || ms === undefined) return "";
+  if (ms < 10000) return (ms / 1000).toFixed(1) + " s";
   const s = Math.round(ms / 1000);
   return s < 60 ? s + " s" : Math.floor(s / 60) + " min " + String(s % 60).padStart(2, "0") + " s";
 }
@@ -98,7 +101,7 @@ function toolRow(tool) {
 // Consecutive tool calls: while they run, the steps show; once done they fold into "✓ N actions · duration".
 function groupNode(group) {
   const failed = group.tools.some((t) => M.toolState(t) === "failed");
-  const open = group.running || expanded.has(groupKey(group));
+  const open = group.running || group.last || expanded.has(groupKey(group));
   const node = el("div", "activity" + (group.running ? " running" : "") + (failed ? " has-failed" : "") + (open ? " open" : ""));
   const head = el("button", "activity-head");
   head.type = "button";
@@ -116,6 +119,15 @@ function groupNode(group) {
 }
 // A group's place in the conversation, to remember the ones opened by hand across renders.
 function groupKey(group) { return "g" + conv.items.indexOf(group.tools[0]); }
+
+// The model thinks: nothing comes for a while after the person's message or a call's result. Said, with its clock.
+function thinkingNode() {
+  const node = el("div", "thinking");
+  node.append(el("span", "dots", "<span></span><span></span><span></span>"));
+  node.append(el("span", "thinking-text", T2("thinking", "The model is thinking…")));
+  node.append(el("span", "thinking-clock", M.quietFor(conv) + " s"));
+  return node;
+}
 
 function itemNode(item) {
   switch (item.kind) {
@@ -159,7 +171,10 @@ function statusLine() {
   const clock = String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
   switch (status.state) {
     case "starting": return T2("status_starting", "Starting…");
-    case "streaming": return T2("status_streaming", "Working %s", clock);
+    case "streaming": {
+      const level = conv.agent && conv.agent.thinking ? T2("reasoning_level", "· reasoning %s", conv.agent.thinking) : "";
+      return T2("status_streaming", "Working %s", clock) + (level ? " " + level : "");
+    }
     case "stopping": return T2("stopping", "Stopping…");
     case "ready": return T2("status_ready", "Ready");
     case "stopped": return T2("status_stopped", "Stopped");
@@ -186,10 +201,16 @@ function render() {
     intro.innerHTML = M.markdown(T2("intro", "I am the lab's printing assistant: I work on the open project with OrcaSlicer's own commands — import, presets, settings, orientation, slicing, exports — and I show you what I do.\n\n**Nothing goes to a printer, and no file is written over, without your approval here.**\n\nAsk about the plate below. Attach the 3D view (📷) or what is selected (⌖) when your question is about them."));
     list.append(intro);
   }
-  for (const item of M.groups(conv)) list.append(itemNode(item));
+  const items = M.groups(conv);
+  for (let i = 0; i < items.length; i++) { const item = items[i]; if (item.kind === "group") item.last = items.slice(i + 1).every((x) => x.kind !== "group"); list.append(itemNode(item)); }
+  if (M.thinking(conv)) list.append(thinkingNode());
   if (stick || M.inTurn(conv)) wrap.scrollTop = wrap.scrollHeight;
 
   const running = M.inTurn(conv);
+  const mic = $("mic");
+  mic.classList.toggle("recording", dictation === "recording");
+  mic.classList.toggle("transcribing", dictation === "transcribing");
+  mic.title = dictation === "recording" ? T2("dictation_stop", "Stop dictation") : dictation === "transcribing" ? T2("dictation_transcribing", "Transcribing…") : T2("dictation_start", "Dictate");
   $("stop").hidden = !running;
   $("send").hidden = running;
   $("undo").hidden = undoIndex === null || running;
@@ -212,6 +233,14 @@ function render() {
 setInterval(() => {
   if (!M.inTurn(conv)) return;
   $("status").textContent = statusLine();
+  const clock = document.querySelector(".thinking .thinking-clock");
+  if (clock) {
+    if (M.thinking(conv)) clock.textContent = M.quietFor(conv) + " s";
+    else clock.parentNode.remove();
+  } else if (M.thinking(conv) && !document.querySelector(".thinking")) {
+    $("list").append(thinkingNode());
+    const wrap = $("list-wrap"); wrap.scrollTop = wrap.scrollHeight;
+  }
   const runningGroup = M.groups(conv).find((g) => g.kind === "group" && g.running);
   document.querySelectorAll(".activity.running .activity-time").forEach((n) => { if (runningGroup && runningGroup.started) n.textContent = fmtDuration(Date.now() - runningGroup.started); });
   for (const item of conv.items) {
@@ -235,7 +264,13 @@ function renderOptions() {
 
 function handle(msg) {
   switch (msg.command) {
-    case "status": M.setStatus(conv, msg.state, msg.text); break;
+    case "status":
+      M.setStatus(conv, msg.state, msg.text);
+      // The person's prompt ends with the host's status: the turn ends with it; a turn the host says is running is one.
+      if ((msg.state === "ready" || msg.state === "stopped" || msg.state === "error") && M.inTurn(conv)) M.endTurn(conv, msg.state === "stopped" ? "cancelled" : "end_turn");
+      if (msg.state === "streaming" && !M.inTurn(conv)) M.beginTurn(conv);
+      break;
+    case "dictation": onDictation(msg); break;
     case "session":
       configOptions = msg.configOptions || [];
       M.setAgent(conv, msg.agent || null);
@@ -276,9 +311,33 @@ function submit() {
   send("prompt", { text: blocks[0].text, view: blocks.find((b) => b.type === "image") || null });
 }
 function stop() { send("cancel"); M.setStatus(conv, "stopping"); render(); }
+
+// ---- dictation --------------------------------------------------------------------------------------------------------
+
+// The dictation program the host runs: it records until the microphone button is pressed again, then the transcript
+// lands in the box; Enter while it records stops it and sends; Esc cancels with no transcript.
+function onDictation(msg) {
+  dictation = msg.state || "idle";
+  if (dictation === "idle") {
+    if (msg.error) M.addNotice(conv, "error", T2("dictation_error", "Dictation: %s", msg.error));
+    else if (msg.text) {
+      const input = $("input");
+      input.value = (input.value ? input.value.replace(/\s+$/, "") + " " : "") + msg.text;
+      input.dispatchEvent(new Event("input"));
+    }
+    if (sendAfterTranscript) { sendAfterTranscript = false; submit(); }
+  }
+  render();
+}
+function toggleDictation() {
+  if (dictation === "idle") send("dictate", { action: "start" });
+  else if (dictation === "recording") send("dictate", { action: "stop" });
+}
 function onKey(e) {
+  if (e.key === "Enter" && dictation === "recording") { e.preventDefault(); sendAfterTranscript = true; send("dictate", { action: "stop" }); return; }
   if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); submit(); }
   else if (e.key === "Escape") {
+    if (dictation === "recording") { e.preventDefault(); send("dictate", { action: "cancel" }); return; }
     if (M.inTurn(conv)) { e.preventDefault(); stop(); }
     else if ($("input").value || draft.view || draft.selection) { e.preventDefault(); $("input").value = ""; M.clearDraft(draft); render(); }
   }
@@ -302,6 +361,7 @@ function OnInit() {
   TranslatePage();
   $("send").addEventListener("click", submit);
   $("stop").addEventListener("click", stop);
+  $("mic").addEventListener("click", toggleDictation);
   $("input").addEventListener("keydown", onKey);
   $("input").addEventListener("input", () => { const t = $("input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 220) + "px"; });
   $("undo").addEventListener("click", () => { if (undoIndex !== null) { send("undo_message", { index: undoIndex }); undoIndex = null; render(); } });

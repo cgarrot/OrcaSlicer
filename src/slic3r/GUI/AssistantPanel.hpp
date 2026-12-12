@@ -72,6 +72,12 @@ private:
     void                               attach_view();
     // What is selected in the 3D view, one object or part a line, in the agent's words; `count` its lines.
     std::string                        selection_description(int &count) const;
+    // Stops the jobs the agent left running in the app (a slice, an export): what Stop asks beyond the agent's turn.
+    void                               cancel_agent_jobs();
+    // The dictation program, started by the page's microphone button; it records until a line comes on its stdin.
+    std::vector<std::string>           dictation_command() const;
+    void                               dictation_start();
+    void                               dictation_stop(bool cancel);
     // The adapter's conversations for this app (`history`, a method of its own), newest first as the page lists them;
     // an adapter without the method is answered from its index file.
     void                               fetch_history();
@@ -83,6 +89,8 @@ private:
     std::shared_ptr<std::atomic<bool>>     m_alive;
     AssistantPane *                         m_pane = nullptr;
     std::unique_ptr<AssistantProcess>       m_process;
+    // The dictation program while it records or transcribes.
+    std::unique_ptr<AssistantProcess>       m_dictation;
     bool                                    m_wanted         = false;
     // The main window was rebuilt and the pane is wanted back: built at the next idle.
     bool                                    m_rebuild_pending = false;

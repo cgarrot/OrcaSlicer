@@ -18,7 +18,7 @@
   // assistant item being streamed (null: none); `turn` is the turn in progress or the last one: {stopReason} once
   // ended, `started` when it began.
   function createConversation() {
-    return { items: [], byTool: new Map(), open: null, turn: null, agent: null, queue: [], status: null };
+    return { items: [], byTool: new Map(), open: null, turn: null, agent: null, queue: [], status: null, lastEvent: 0 };
   }
 
   function last(conv) { return conv.items.length ? conv.items[conv.items.length - 1] : null; }
@@ -56,6 +56,7 @@
   // touched, or null.
   function apply(conv, update) {
     if (!update || !update.sessionUpdate) return null;
+    conv.lastEvent = now();
     const kind = update.sessionUpdate;
     switch (kind) {
       case "user_message_chunk": {
@@ -115,6 +116,7 @@
   // A turn starts: the person's message (already pushed by the host, or pushed here) opens a turn.
   function beginTurn(conv) {
     conv.turn = { stopReason: null, started: now() };
+    conv.lastEvent = now();
   }
 
   function endTurn(conv, stopReason) {
@@ -125,6 +127,15 @@
   }
 
   function inTurn(conv) { return !!(conv.turn && !conv.turn.stopReason); }
+
+  // The model is thinking: the turn runs, no call is in progress, and nothing came for `quietMs`.
+  function thinking(conv, quietMs) {
+    if (!inTurn(conv)) return false;
+    if (conv.items.some((item) => item.kind === "tool" && running(item))) return false;
+    return now() - (conv.lastEvent || (conv.turn && conv.turn.started) || 0) >= (quietMs === undefined ? 1500 : quietMs);
+  }
+  // Seconds since the last thing that happened in the turn.
+  function quietFor(conv) { return Math.max(0, Math.round((now() - (conv.lastEvent || (conv.turn && conv.turn.started) || now())) / 1000)); }
 
   // Seconds the current (or last) turn ran so far, for the timer the page shows.
   function elapsed(conv) {
@@ -302,5 +313,5 @@
   return { createConversation, pushUser, apply, beginTurn, endTurn, inTurn, elapsed, enqueue, dequeue, addApproval, decideApproval,
            setAgent, setStatus, addNotice, groups, humanize, argsLine, toolState, running, durationMs, outputText, contentText,
            createDraft, attachView, attachSelection, clearDraft, promptBlocks, toolCount, closeAssistant, openAssistant,
-           markdown, toolIcon };
+           markdown, toolIcon, thinking, quietFor };
 });

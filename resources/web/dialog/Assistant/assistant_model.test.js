@@ -165,3 +165,16 @@ test("a tool call has an icon by what it does", () => {
   assert.equal(m.toolIcon("mcp__orcaslicer__object_transform {…}"), "✥");
   assert.equal(m.toolIcon("mcp__orcaslicer__app_state {}"), "👁");
 });
+
+test("while the model thinks (turn running, no call in progress, nothing for a while), the page says so", () => {
+  const c = m.createConversation();
+  m.pushUser(c, "go"); m.beginTurn(c);
+  assert.equal(m.thinking(c, 0), true);
+  m.apply(c, toolCall("a", "mcp__orcaslicer__app_state {}"));
+  assert.equal(m.thinking(c, 0), false);          // a call is in progress
+  m.apply(c, toolUpdate("a", "completed", "{}"));
+  assert.equal(m.thinking(c, 60000), false);      // just finished: not yet quiet for a minute
+  assert.equal(m.thinking(c, 0), true);
+  m.endTurn(c, "end_turn");
+  assert.equal(m.thinking(c, 0), false);
+});

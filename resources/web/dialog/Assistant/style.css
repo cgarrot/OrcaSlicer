@@ -113,3 +113,14 @@ pre.out { margin: 0 10px 6px 34px; padding: 6px 8px; font: 11.5px/1.4 ui-monospa
 .round[hidden] { display: none; }
 .round.stop { background: var(--plugin-status-danger); }
 .round:disabled { opacity: .5; cursor: default; }
+
+/* The model thinks: a row with animated dots and its clock, after the last item. */
+.thinking { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; padding: 4px 2px; }
+.dots { display: inline-flex; gap: 3px; }
+.dots span { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--main-color); animation: pulse 1.2s infinite; }
+.dots span:nth-child(2) { animation-delay: .2s; } .dots span:nth-child(3) { animation-delay: .4s; }
+.thinking-clock { font-variant-numeric: tabular-nums; color: var(--main-color); }
+
+/* The microphone button while it records (a red disc) and while it transcribes (the accent). */
+.icon.mic.recording { background: var(--plugin-status-danger); color: #fff; border-radius: 50%; }
+.icon.mic.transcribing { color: var(--main-color); background: var(--row-hover); }
