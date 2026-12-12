@@ -13,29 +13,32 @@
 </head>
 <body onload="OnInit()">
   <div class="assistant">
-    <div class="top" role="toolbar" aria-label="Assistant" data-i18n-aria-label="pane">
-      <span class="agent" id="agent" title=""></span>
-      <label class="opt"><span data-i18n="model">Model</span><select id="model"></select></label>
-      <label class="opt"><span data-i18n="thinking">Reasoning</span><select id="thinking"></select></label>
+    <header class="top">
+      <span class="title" data-i18n="title">Assistant</span>
+      <span class="agent" id="agent"></span>
       <span class="grow"></span>
-      <button type="button" class="btn" id="history-btn" aria-haspopup="menu" aria-expanded="false" data-i18n="history">Conversations</button>
+      <button type="button" class="icon" id="history-btn" title="Past conversations" data-i18n-title="history_title" aria-haspopup="menu" aria-expanded="false">☰</button>
       <div class="menu" id="history-menu" role="menu" hidden></div>
-      <button type="button" class="btn" id="new" data-i18n="new">New</button>
-    </div>
+      <button type="button" class="icon" id="new" title="New conversation" data-i18n-title="new_title">＋</button>
+    </header>
     <div class="list-wrap" id="list-wrap">
-      <div class="list" id="list" role="log" aria-live="polite">
-        <p class="empty" id="empty" data-i18n="empty">Write to the assistant: it works on the open project with OrcaSlicer's own commands, and asks before anything reaches a printer or a file.</p>
-      </div>
+      <div class="list" id="list" role="log" aria-live="polite"></div>
     </div>
     <div class="queue" id="queue" hidden></div>
     <div class="composer">
-      <textarea id="input" rows="3" placeholder="Message the assistant — Enter sends, Shift+Enter breaks the line, Esc stops" data-i18n-placeholder="placeholder" aria-label="Message" data-i18n-aria-label="placeholder"></textarea>
-      <div class="actions">
-        <button type="button" class="btn" id="undo" hidden data-i18n="undo">Undo last message</button>
+      <div class="chips" id="chips" hidden></div>
+      <textarea id="input" rows="2" placeholder="Ask about the plate, a setting, a print… (Enter sends, Shift+Enter breaks the line, Esc stops)" data-i18n-placeholder="placeholder" aria-label="Message" data-i18n-aria-label="placeholder"></textarea>
+      <div class="footer">
+        <label class="opt"><select id="model" title="Model" data-i18n-title="model"></select></label>
+        <label class="opt"><select id="thinking" title="Reasoning" data-i18n-title="thinking"></select></label>
+        <span class="sep"></span>
+        <button type="button" class="icon" id="attach-view" title="Attach a capture of the 3D view" data-i18n-title="attach_view_title">📷</button>
+        <button type="button" class="icon" id="attach-selection" title="Attach what is selected in the 3D view" data-i18n-title="attach_selection_title">⌖<span class="badge" id="selection-badge" hidden>0</span></button>
+        <button type="button" class="icon" id="undo" hidden title="Undo the last message and what the agent did for it" data-i18n-title="undo_title">↶</button>
         <span class="status" id="status" aria-live="polite"></span>
         <span class="grow"></span>
-        <button type="button" class="btn" id="stop" hidden data-i18n="stop">Stop</button>
-        <button type="button" class="btn primary" id="send" data-i18n="send">Send</button>
+        <button type="button" class="round stop" id="stop" hidden title="Stop" data-i18n-title="stop_title">■</button>
+        <button type="button" class="round send" id="send" title="Send" data-i18n-title="send_title">➤</button>
       </div>
     </div>
   </div>

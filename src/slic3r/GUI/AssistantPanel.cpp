@@ -1,20 +1,25 @@
 #include "AssistantPanel.hpp"
 
 #include "AssistantProcess.hpp"
+#include "3DScene.hpp"
 #include "GUI.hpp"
 #include "GUI_App.hpp"
 #include "I18N.hpp"
 #include "MainFrame.hpp"
+#include "Selection.hpp"
 #include "Mcp/McpEndpoint.hpp"
 #include "Mcp/McpTools.hpp"
+#include "Mcp/ScreenCapture.hpp"
 #include "Mcp/WindowNames.hpp"
 #include "Plater.hpp"
 #include "Widgets/WebView.hpp"
 #include "Widgets/WebViewHostDialog.hpp"
 #include "format.hpp"
 #include "libslic3r/AppConfig.hpp"
+#include "libslic3r/Model.hpp"
 #include "libslic3r/Utils.hpp"
 
+#include <boost/beast/core/detail/base64.hpp>
 #include <boost/filesystem/fstream.hpp>
 #include <boost/filesystem/operations.hpp>
 #include <boost/filesystem/path.hpp>
@@ -25,9 +30,11 @@
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <optional>
 #include <wx/app.h>
 #include <wx/filefn.h>
 #include <wx/filename.h>
+#include <wx/mstream.h>
 #include <wx/panel.h>
 #include <wx/stdpaths.h>
 
@@ -64,34 +71,54 @@ json page_strings()
 {
     return {
         {"pane", _u8L("Assistant")},
+        {"title", _u8L("Assistant")},
+        // TRN Assistant pane header: the buttons listing past conversations and starting a new one.
+        {"history_title", _u8L("Past conversations")},
+        {"new_title", _u8L("New conversation")},
+        // TRN Assistant pane: the model and the reasoning level pickers in the composer's footer.
         {"model", _u8L("Model")},
         // TRN Assistant pane: the agent's reasoning level (off, low, high…).
         {"thinking", _u8L("Reasoning")},
-        // TRN Assistant pane: a button listing the project's past conversations.
-        {"history", _u8L("Conversations")},
-        // TRN Assistant pane: a button that starts a new conversation.
-        {"new", _u8L("New")},
-        // TRN Assistant pane: the empty conversation.
-        {"empty", _u8L("Write to the assistant: it works on the open project with OrcaSlicer's own commands, and asks before anything reaches a printer or a file.")},
+        // TRN Assistant pane: the buttons that attach the 3D view's capture, and what is selected in it.
+        {"attach_view_title", _u8L("Attach a capture of the 3D view")},
+        {"attach_selection_title", _u8L("Attach what is selected in the 3D view")},
+        {"undo_title", _u8L("Undo the last message and what the agent did for it")},
+        {"stop_title", _u8L("Stop")},
+        {"send_title", _u8L("Send")},
+        {"remove", _u8L("Remove")},
         // TRN Assistant pane: the message box.
-        {"placeholder", _u8L("Message the assistant — Enter sends, Shift+Enter breaks the line, Esc stops")},
-        // TRN Assistant pane: a button that takes back the last message and what the agent did for it.
-        {"undo", _u8L("Undo last message")},
-        // TRN Assistant pane: a button that stops the agent.
-        {"stop", _u8L("Stop")},
-        // TRN Assistant pane: a button that sends the message.
-        {"send", _u8L("Send")},
-        // TRN Assistant pane: the agent's reasoning, folded.
-        {"thought", _u8L("Thought")},
-        // TRN Assistant pane: an approval's buttons.
+        {"placeholder", _u8L("Ask about the plate, a setting, a print… (Enter sends, Shift+Enter breaks the line, Esc stops)")},
+        // TRN Assistant pane: the chips above the message box.
+        {"view_chip", _u8L("3D view")},
+        {"selection_chip", _u8L("Selection · %s")},
+        // TRN Assistant pane: the introduction of an empty conversation.
+        {"intro", _u8L("I am the lab's printing assistant: I work on the open project with OrcaSlicer's own commands — import, presets, settings, orientation, slicing, exports — and I show you what I do.\n\n**Nothing goes to a printer, and no file is written over, without your approval here.**\n\nAsk about the plate below. Attach the 3D view (📷) or what is selected (⌖) when your question is about them.")},
+        // TRN Assistant pane: the status line while the agent works, with the turn's clock.
+        {"status_starting", _u8L("Starting…")},
+        {"status_streaming", _u8L("Working %s")},
+        {"stopping", _u8L("Stopping…")},
+        {"status_ready", _u8L("Ready")},
+        {"status_stopped", _u8L("Stopped")},
+        {"status_error", _u8L("Error")},
+        {"capturing", _u8L("Capturing the 3D view…")},
+        // TRN Assistant pane: a run of consecutive tool calls (it folds into one line once done).
+        // TRN %s is a number of tool calls.
+        {"actions", _u8L("%s action(s)")},
+        {"actions_running", _u8L("Working")},
+        // TRN %s is a number of failed tool calls.
+        {"with_errors", _u8L("%s failed")},
+        {"no_output", _u8L("(no result)")},
+        // TRN %s is a number of messages waiting for the agent.
+        {"queued", _u8L("%s queued")},
+        {"queued_attachments", _u8L("(with attachments)")},
+        {"history", _u8L("Conversations")},
+        {"new", _u8L("New")},
+        {"thought", _u8L("Reasoning")},
         {"approve", _u8L("Approve")},
         {"refuse", _u8L("Refuse")},
         {"approved", _u8L("Approved")},
         {"refused", _u8L("Refused")},
         {"no_history", _u8L("No conversation yet")},
-        // TRN Assistant pane: the status line.
-        {"starting", _u8L("Starting…")},
-        {"stopping", _u8L("Stopping…")},
     };
 }
 
@@ -283,12 +310,19 @@ void AssistantPanel::handle(const json &payload)
             return;
         }
         set_status("streaming");
-        const std::string text = Mcp::arg_string(payload, "text");
+        // The message: its text, then the capture of the 3D view the person attached, as a picture.
+        json blocks = json::array({json{{"type", "text"}, {"text", Mcp::arg_string(payload, "text")}}});
+        if (payload.contains("view") && payload["view"].is_object() && payload["view"].value("data", std::string()).size() > 0)
+            blocks.push_back({{"type", "image"}, {"data", payload["view"]["data"]}, {"mimeType", payload["view"].value("mimeType", "image/jpeg")}});
         request("session/prompt",
-                {{"sessionId", m_session_id}, {"prompt", json::array({json{{"type", "text"}, {"text", text}}})}},
+                {{"sessionId", m_session_id}, {"prompt", blocks}},
                 [this, alive = m_alive](const json &reply) {
                     if (!alive->load())
                         return;
+                    if (reply.contains("error")) {
+                        set_status("error", reply.value("error", std::string("the prompt was refused")));
+                        return;
+                    }
                     set_status(reply.value("stopReason", "end_turn") == "cancelled" ? "stopped" : "ready");
                 });
     } else if (command == "cancel") {
@@ -327,7 +361,88 @@ void AssistantPanel::handle(const json &payload)
     } else if (command == "approval") {
         // The approval gate comes with the server's approval policy (docs/HLSD/assistant-panel.md).
         send({{"command", "approval_decided"}, {"id", Mcp::arg_string(payload, "id")}, {"decision", "refuse"}});
+    } else if (command == "attach_view") {
+        attach_view();
+    } else if (command == "selection") {
+        int         count = 0;
+        const json  selection = selection_description(count);
+        json reply  = {{"command", "selection"}, {"count", count}, {"text", selection}};
+        if (payload.value("attach", false))
+            reply["attach"] = true;
+        send(reply);
     }
+}
+
+// A capture of the Prepare view's 3D canvas, as a JPEG under 1600 px on its long side (what the agent needs to see
+// the model), in base64: the picture the person attaches to a message.
+void AssistantPanel::attach_view()
+{
+    Plater *plater = wxGetApp().plater();
+    if (plater == nullptr || plater->get_view3D_canvas3D() == nullptr)
+        return;
+    std::string error;
+    const std::optional<Mcp::Capture> capture = Mcp::capture_canvas(*plater->get_view3D_canvas3D(), error);
+    if (!capture || !capture->image.IsOk()) {
+        send({{"command", "attached_view"}, {"data", nullptr}});
+        send({{"command", "notice"}, {"level", "error"}, {"text", error.empty() ? std::string("The 3D view could not be captured") : error}});
+        return;
+    }
+    wxImage image = capture->image;
+    const long side = std::max(image.GetWidth(), image.GetHeight());
+    if (side > 1600)
+        image.Rescale(image.GetWidth() * 1600 / side, image.GetHeight() * 1600 / side, wxIMAGE_QUALITY_HIGH);
+    wxMemoryOutputStream stream;
+    image.SetOption(wxIMAGE_OPTION_QUALITY, 85);
+    if (!image.SaveFile(stream, wxBITMAP_TYPE_JPEG)) {
+        send({{"command", "attached_view"}, {"data", nullptr}});
+        send({{"command", "notice"}, {"level", "error"}, {"text", "The capture could not be encoded"}});
+        return;
+    }
+    const std::string jpeg(static_cast<const char *>(stream.GetOutputStreamBuffer()->GetBufferStart()), stream.GetSize());
+    std::string encoded(boost::beast::detail::base64::encoded_size(jpeg.size()), '\0');
+    encoded.resize(boost::beast::detail::base64::encode(&encoded[0], jpeg.data(), jpeg.size()));
+    send({{"command", "attached_view"}, {"data", encoded}, {"mimeType", "image/jpeg"}, {"width", image.GetWidth()}, {"height", image.GetHeight()}});
+}
+
+// What is selected in the 3D view, in the agent's words: the parts one a line when parts are selected, else the
+// objects with their instances. Empty with nothing selected; `count` counts the lines.
+std::string AssistantPanel::selection_description(int &count) const
+{
+    count = 0;
+    Plater *plater = wxGetApp().plater();
+    if (plater == nullptr)
+        return {};
+    const Selection &selection = plater->get_selection();
+    const Model &    model      = plater->model();
+    if (selection.is_empty() || selection.is_wipe_tower())
+        return {};
+    const auto in_model = [&model](int object) { return object >= 0 && std::size_t(object) < model.objects.size(); };
+    std::string out;
+    const bool  parts = selection.get_mode() == Selection::Volume && !selection.is_single_full_instance() && !selection.is_multiple_full_instance() &&
+                        !selection.is_single_full_object() && !selection.is_multiple_full_object();
+    if (parts) {
+        for (unsigned int index : selection.get_volume_idxs()) {
+            const GLVolume *volume = selection.get_volume(index);
+            if (volume == nullptr || volume->is_wipe_tower || !in_model(volume->object_idx()))
+                continue;
+            const ModelObject *object = model.objects[std::size_t(volume->object_idx())];
+            const ModelVolume *part   = volume->volume_idx() >= 0 && std::size_t(volume->volume_idx()) < object->volumes.size() ? object->volumes[std::size_t(volume->volume_idx())] : nullptr;
+            out += format(_u8L("object %1% '%2%' (instance %3%)"), volume->object_idx(), object->name, volume->instance_idx());
+            if (part != nullptr)
+                out += format(_u8L(", part %1% '%2%'"), volume->volume_idx(), part->name);
+            out += "\n";
+            ++count;
+        }
+    } else {
+        for (const auto &[object, instances] : selection.get_content()) {
+            if (!in_model(object))
+                continue;
+            const bool whole = instances.size() == model.objects[std::size_t(object)]->instances.size();
+            out += format(_u8L("object %1% '%2%' (instances: %3%)"), object, model.objects[std::size_t(object)]->name, whole ? std::string("all") : std::to_string(instances.size())) + "\n";
+            ++count;
+        }
+    }
+    return out;
 }
 
 // ---- the adapter ------------------------------------------------------------------------------------------------------
@@ -399,9 +514,23 @@ void AssistantPanel::start_session(bool resume)
              {"cwd", workdir()},
              {"mcpServers", servers},
              {"systemPrompt", {{"content", json::array({json{{"type", "text"}, {"text", "You are the lab's slicer assistant inside OrcaSlicer. Answer in the person's language, briefly."}}})}}}},
-            [this, alive = m_alive](const json &reply) {
+            [this, alive = m_alive, load](const json &reply) {
                 if (!alive->load())
                     return;
+                if (reply.contains("error")) {
+                    const std::string message = reply.value("error", std::string("the adapter refused the request"));
+                    if (load) {
+                        // The remembered conversation is gone (the adapter forgets old ones): a new one starts.
+                        m_session_id.clear();
+                        remember_session("");
+                        send({{"command", "notice"}, {"level", "warning"}, {"text", _u8L("The earlier conversation could not be resumed; a new one starts.")}});
+                        start_session(false);
+                        return;
+                    }
+                    set_status("error", message);
+                    send({{"command", "notice"}, {"level", "error"}, {"text", message}});
+                    return;
+                }
                 m_session_id     = reply.value("sessionId", std::string());
                 m_config_options = reply.value("configOptions", json::array());
                 m_agent          = reply.contains("_meta") ? reply["_meta"].value("pi", json::object()) : json::object();
@@ -499,6 +628,8 @@ std::map<std::string, std::string> AssistantPanel::adapter_env() const
         {"VIBECAD_SESSION_NAME", "OrcaSlicer"},
         {"VIBECAD_MCP_DESCRIPTION", "OrcaSlicer, the open slicer: projects, plates, presets, slicing, export."},
         {"VIBECAD_ACP_PROFILE", "lab"},
+        // The reasoning level the agent starts with: the person's Pi may have left "max", which answers in minutes.
+        {"VIBECAD_THINKING", preference("assistant_thinking", "medium")},
         {"MESH_ALIAS", preference("assistant_mesh_alias", kDefaultMeshAlias)},
     };
     std::map<std::string, std::string> env;

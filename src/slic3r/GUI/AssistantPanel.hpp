@@ -68,6 +68,10 @@ private:
     std::string                        workdir() const;
     nlohmann::json                     mcp_servers() const;
     std::map<std::string, std::string> adapter_env() const;
+    // A capture of the 3D view for the message (the page's View button): a JPEG in base64, or a notice.
+    void                               attach_view();
+    // What is selected in the 3D view, one object or part a line, in the agent's words; `count` its lines.
+    std::string                        selection_description(int &count) const;
     // The adapter's conversations for this app (`history`, a method of its own), newest first as the page lists them;
     // an adapter without the method is answered from its index file.
     void                               fetch_history();

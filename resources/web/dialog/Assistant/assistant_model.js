@@ -1,7 +1,7 @@
 // The Assistant page's pure logic: the conversation the person sees, built from the ACP session/update
 // notifications the adapter sends (and replays on session/load), the turn's state, the queue of messages typed while
-// the agent works, the approvals the person decides and the agent's info. Loaded by the page as a script and by
-// assistant_model.test.js as a module.
+// the agent works, the approvals the person decides, the attachments of the next message and the agent's info.
+// Loaded by the page as a script and by assistant_model.test.js as a module.
 (function (root, factory) {
   "use strict";
   const api = factory();
@@ -10,20 +10,22 @@
 })(typeof globalThis === "object" ? globalThis : this, function () {
   "use strict";
 
+  const now = () => (typeof Date !== "undefined" ? Date.now() : 0);
+
   // ---- the conversation -------------------------------------------------------------------------------------------
 
   // items, oldest first: {kind: "user"|"assistant"|"tool"|"peer"|"approval"|"notice", ...}. `open` is the index of the
-  // assistant item being streamed (null: none); `turn` is the turn in progress or the last one: {stopReason} once ended.
+  // assistant item being streamed (null: none); `turn` is the turn in progress or the last one: {stopReason} once
+  // ended, `started` when it began.
   function createConversation() {
     return { items: [], byTool: new Map(), open: null, turn: null, agent: null, queue: [], status: null };
   }
 
   function last(conv) { return conv.items.length ? conv.items[conv.items.length - 1] : null; }
 
-  function pushUser(conv, text) {
+  function pushUser(conv, text, attachments) {
     const t = String(text || "").trim();
-    if (!t) return null;
-    const item = { kind: "user", text: t };
+    const item = { kind: "user", text: t, attachments: attachments || [] };
     conv.items.push(item);
     conv.open = null;
     return item;
@@ -78,7 +80,8 @@
       case "tool_call": {
         closeAssistant(conv);
         const item = { kind: "tool", id: update.toolCallId, title: update.title || "", type: update.kind || "other",
-                      status: update.status || "pending", input: update.rawInput === undefined ? null : update.rawInput, output: "" };
+                      status: update.status || "pending", input: update.rawInput === undefined ? null : update.rawInput, output: "",
+                      started: now(), ended: null };
         conv.items.push(item);
         conv.byTool.set(update.toolCallId, conv.items.length - 1);
         return item;
@@ -90,6 +93,7 @@
         if (update.status) item.status = update.status;
         const text = contentText(update.content);
         if (text) item.output = item.output ? item.output + "\n" + text : text;
+        if (item.status === "completed" || item.status === "failed") item.ended = now();
         return item;
       }
       case "peer_message": {
@@ -110,19 +114,88 @@
 
   // A turn starts: the person's message (already pushed by the host, or pushed here) opens a turn.
   function beginTurn(conv) {
-    conv.turn = { stopReason: null };
+    conv.turn = { stopReason: null, started: now() };
   }
 
   function endTurn(conv, stopReason) {
     closeAssistant(conv);
-    conv.turn = { stopReason: stopReason || "end_turn" };
+    // A tool still marked running when the turn ended (a cancel) is over too.
+    for (const item of conv.items) if (item.kind === "tool" && item.ended === null) { item.ended = now(); item.status = item.status === "pending" || item.status === "in_progress" ? "cancelled" : item.status; }
+    conv.turn = { stopReason: stopReason || "end_turn", started: conv.turn ? conv.turn.started : now(), ended: now() };
   }
 
   function inTurn(conv) { return !!(conv.turn && !conv.turn.stopReason); }
 
-  // ---- the queue ---------------------------------------------------------------------------------------------------
+  // Seconds the current (or last) turn ran so far, for the timer the page shows.
+  function elapsed(conv) {
+    if (!conv.turn || !conv.turn.started) return 0;
+    return Math.max(0, Math.round(((conv.turn.ended || now()) - conv.turn.started) / 1000));
+  }
 
-  // A message typed while the agent works waits for the next turn, oldest first.
+  // ---- what a tool call reads like -------------------------------------------------------------------------------------
+
+// The adapter prefixes the app's tools with the app name: `mcp__orcaslicer__plate_slice {…}`.
+  function humanize(title) {
+    return String(title || "")
+      .replace(/^mcp__[a-z0-9]+__/i, "")
+      .replace(/\s*\{[\s\S]*$/, "")
+      .replace(/_/g, " ")
+      .trim();
+  }
+  // The arguments as one short line, without the braces: `plates: current · preview: true`.
+  function argsLine(input) {
+    if (input === null || input === undefined || input === "") return "";
+    let obj = input;
+    if (typeof input === "string") { try { obj = JSON.parse(input); } catch { return input.length > 80 ? input.slice(0, 79) + "…" : input; } }
+    if (typeof obj !== "object" || Array.isArray(obj)) return String(obj).slice(0, 80);
+    const parts = [];
+    for (const [key, value] of Object.entries(obj)) {
+      const text = typeof value === "object" ? JSON.stringify(value) : String(value);
+      parts.push(key + ": " + (text.length > 40 ? text.slice(0, 39) + "…" : text));
+      if (parts.length >= 3) break;
+    }
+    const more = Object.keys(obj).length - parts.length;
+    return parts.join(" · ") + (more > 0 ? " · +" + more : "");
+  }
+  function toolState(item) {
+    return { pending: "pending", in_progress: "running", completed: "done", failed: "failed", cancelled: "cancelled" }[item.status] || item.status;
+  }
+  function running(item) { return item.status === "pending" || item.status === "in_progress"; }
+  function durationMs(item) {
+    if (!item.started) return null;
+    return Math.max(0, (item.ended || now()) - item.started);
+  }
+  // The output as the card shows it: pretty JSON when it parses, else the text; cut to `max` characters.
+  function outputText(item, max) {
+    let text = String(item.output || "").trim();
+    try { const parsed = JSON.parse(text); if (parsed !== null && typeof parsed === "object") text = JSON.stringify(parsed, null, 1); } catch { /* not JSON */ }
+    max = max || 2000;
+    return text.length > max ? text.slice(0, max) + "\n…" : text;
+  }
+
+  // ---- activity groups ------------------------------------------------------------------------------------------------
+
+  // The conversation's items with each run of consecutive tool calls folded into one group: {kind: "group", tools:
+  // [...], running: bool, started, ended}; the other items as they are, in order.
+  function groups(conv) {
+    const out = [];
+    let group = null;
+    for (const item of conv.items) {
+      if (item.kind === "tool") {
+        if (!group) { group = { kind: "group", tools: [], running: false, started: item.started, ended: null }; out.push(group); }
+        group.tools.push(item);
+        if (running(item)) group.running = true;
+        else if (item.ended) group.ended = group.ended ? Math.max(group.ended, item.ended) : item.ended;
+      } else {
+        group = null;
+        out.push(item);
+      }
+    }
+    return out;
+  }
+
+  // ---- the queue, approvals, info -------------------------------------------------------------------------------------
+
   function enqueue(conv, text) {
     const t = String(text || "").trim();
     if (!t) return conv.queue.length;
@@ -131,9 +204,6 @@
   }
   function dequeue(conv) { return conv.queue.length ? conv.queue.shift() : null; }
 
-  // ---- approvals ---------------------------------------------------------------------------------------------------
-
-  // An approval the server waits on: {id, tool, summary (the arguments in a line), what (what it reaches)}.
   function addApproval(conv, approval) {
     closeAssistant(conv);
     const item = { kind: "approval", id: approval.id, tool: approval.tool || "", summary: approval.summary || "",
@@ -149,9 +219,6 @@
     return conv.items[idx];
   }
 
-  // ---- info and notices --------------------------------------------------------------------------------------------
-
-  // _meta.pi from the adapter: {sessionId, sessionFile, meshAlias, meshRooms, model, thinking}.
   function setAgent(conv, meta) { conv.agent = meta ? Object.assign({}, meta) : null; }
   function setStatus(conv, state, text) { conv.status = state ? { state, text: text || "" } : null; }
   function addNotice(conv, level, text) {
@@ -160,23 +227,80 @@
     return item;
   }
 
-  // ---- what the page shows -----------------------------------------------------------------------------------------
+  // ---- the next message's attachments ---------------------------------------------------------------------------------
 
-  // The tool's one line: its title and its state in words; the card's body is its input and output.
-  function toolState(item) {
-    return { pending: "pending", in_progress: "running", completed: "done", failed: "failed" }[item.status] || item.status;
+  // The chips above the box: a picture ({type: "image", data, mimeType, width, height}) and the selection ({type:
+  // "selection", text, count}). A message carries at most one of each.
+  function createDraft() { return { view: null, selection: null }; }
+  function attachView(draft, picture) { draft.view = picture ? Object.assign({ type: "image", mimeType: "image/png" }, picture) : null; }
+  function attachSelection(draft, selection) { draft.selection = selection && selection.count > 0 ? Object.assign({ type: "selection" }, selection) : null; }
+  function clearDraft(draft) { draft.view = null; draft.selection = null; }
+
+  // The ACP prompt blocks of a message: its text with the selection described at the end, then the picture.
+  function promptBlocks(text, draft) {
+    let full = String(text || "");
+    if (draft && draft.selection) full += (full ? "\n\n" : "") + "[Selected in OrcaSlicer right now]\n" + draft.selection.text;
+    const blocks = [{ type: "text", text: full }];
+    if (draft && draft.view && draft.view.data) blocks.push({ type: "image", data: draft.view.data, mimeType: draft.view.mimeType || "image/png" });
+    return blocks;
   }
 
-  // Whether an item has something to show beyond its title: a tool with input or output, an assistant with a thought.
-  function hasBody(item) {
-    if (item.kind === "tool") return !!(item.input !== null && item.input !== undefined || item.output);
-    if (item.kind === "assistant") return !!item.thought;
-    return false;
-  }
-
-  // The count of changes a turn made, for the limit the host keeps: the tool calls that ran to the end.
   function toolCount(conv) { return conv.items.filter((i) => i.kind === "tool").length; }
 
-  return { createConversation, pushUser, apply, beginTurn, endTurn, inTurn, enqueue, dequeue, addApproval, decideApproval,
-           setAgent, setStatus, addNotice, toolState, hasBody, toolCount, contentText, closeAssistant };
+  // ---- what the agent says: a little Markdown ----------------------------------------------------------------------
+
+  // Fenced code blocks, inline code, bold, italic, headings, bullet and numbered lists, line breaks in a paragraph.
+  // Links are shown as text: the page goes nowhere but itself.
+  function markdown(text) {
+    const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const inline = (s) => escapeHtml(s)
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/(^|[^*\w])\*([^*\n]+)\*(?![\w*])/g, "$1<em>$2</em>")
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<span class="link">$1</span>');
+    const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+    let html = "", list = null, para = [];
+    const flushPara = () => { if (para.length) { html += "<p>" + para.map(inline).join("<br>") + "</p>"; para = []; } };
+    const closeList = () => { if (list) { html += "</" + list + ">"; list = null; } };
+    for (let i = 0; i < lines.length;) {
+      const line = lines[i];
+      const fence = line.match(/^```(\w*)\s*$/);
+      if (fence) {
+        flushPara(); closeList();
+        const code = [];
+        for (i++; i < lines.length && !/^```\s*$/.test(lines[i]); i++) code.push(lines[i]);
+        i++;
+        html += '<pre class="code"' + (fence[1] ? ' data-lang="' + escapeHtml(fence[1]) + '"' : "") + ">" + escapeHtml(code.join("\n")) + "</pre>";
+        continue;
+      }
+      const heading = line.match(/^(#{1,4})\s+(.*)$/);
+      if (heading) { flushPara(); closeList(); const level = heading[1].length + 2; html += "<h" + level + ">" + inline(heading[2]) + "</h" + level + ">"; i++; continue; }
+      const bullet = line.match(/^\s*[-*•]\s+(.*)$/);
+      if (bullet) { flushPara(); if (list !== "ul") { closeList(); html += "<ul>"; list = "ul"; } html += "<li>" + inline(bullet[1]) + "</li>"; i++; continue; }
+      const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+      if (numbered) { flushPara(); if (list !== "ol") { closeList(); html += "<ol>"; list = "ol"; } html += "<li>" + inline(numbered[1]) + "</li>"; i++; continue; }
+      if (line.trim() === "") { flushPara(); closeList(); i++; continue; }
+      closeList(); para.push(line.trim()); i++;
+    }
+    flushPara(); closeList();
+    return html;
+  }
+
+  // An icon for a tool call, by what it does: reads, settings, geometry, slicing, files, the printer, captures.
+  function toolIcon(title) {
+    const name = humanize(title);
+    if (/screenshot|recording|view set|camera/.test(name)) return "📷";
+    if (/printer |print (start|stop|pause|resume)/.test(name)) return "🖨";
+    if (/export|save|project (new|open|import)|replay/.test(name)) return "💾";
+    if (/slice|stats/.test(name)) return "🔪";
+    if (/settings|preset|filament|calibration/.test(name)) return "⚙️";
+    if (/^object |^part |^plate /.test(name)) return "✥";
+    if (/undo|redo|job cancel|dialog/.test(name)) return "↶";
+    return "👁";
+  }
+
+  return { createConversation, pushUser, apply, beginTurn, endTurn, inTurn, elapsed, enqueue, dequeue, addApproval, decideApproval,
+           setAgent, setStatus, addNotice, groups, humanize, argsLine, toolState, running, durationMs, outputText, contentText,
+           createDraft, attachView, attachSelection, clearDraft, promptBlocks, toolCount, closeAssistant, openAssistant,
+           markdown, toolIcon };
 });
